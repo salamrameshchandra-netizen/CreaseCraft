@@ -1,0 +1,6 @@
+{
+  "name": "Cricket Pitching Spot Map",
+  "description": "An interactive 3D and 2D spatial visualizer for cricket bowling lines, lengths, pitching spot coordinates, and corresponding batting strokes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
