@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState } from 'react';
 import { PitchCoordinate, Stance, BowlingType, SpinType, PitchLength, PitchLine } from '../types';
+import { CRICKET_SHOTS, RETRIEVE_RECOMMENDATIONS } from '../data';
 
 interface PitchMapProps {
   coord: PitchCoordinate;
@@ -12,6 +13,8 @@ interface PitchMapProps {
   stance: Stance;
   bowlerType: BowlingType;
   spinType: SpinType;
+  selectedShotKey: string;
+  setSelectedShotKey?: (key: string) => void;
 }
 
 export const PitchMap: React.FC<PitchMapProps> = ({
@@ -20,9 +23,17 @@ export const PitchMap: React.FC<PitchMapProps> = ({
   stance,
   bowlerType,
   spinType,
+  selectedShotKey,
+  setSelectedShotKey,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [showHeatmap, setShowHeatmap] = useState(true);
+
+  // Fallback states if not driven by parent
+  const [localShotKey, setLocalShotKey] = useState('cover_drive');
+  const activeShotKey = selectedShotKey || localShotKey;
+  const updateActiveShotKey = setSelectedShotKey || setLocalShotKey;
 
   // SVG coordinate system mapping:
   // Width: 0 to 320 (represents -1.7m to +1.7m side to side). Center x = 0 is SVG x = 160.
@@ -104,42 +115,96 @@ export const PitchMap: React.FC<PitchMapProps> = ({
 
     switch (spinType) {
       case SpinType.OFF_BREAK:
-        // Spun inward to RHB (left-to-right from bowler's view) -> increases x positive
         dev = mag;
         break;
       case SpinType.LEG_BREAK:
-        // Spun away from RHB (right-to-left bowler's view) -> increases x negative
         dev = -mag;
         break;
       case SpinType.GOOGLY:
-        // opposite spins
-        dev = stance === 'RHB' ? -mag : mag;
+        dev = mag; // spins like off-break for base case RHB
         break;
       case SpinType.DOOSRA:
-        dev = stance === 'RHB' ? mag : -mag;
+        dev = -mag; // spins like leg-break for base case RHB
         break;
       default:
         dev = 0;
     }
-    // Swap direction if LHB
     if (stance === 'LHB') {
       dev = -dev;
     }
     return dev;
   };
 
+  // Coordinate classification logic inside component for real-time heatmap cells mapping
+  const getPitchLength = (yVal: number): PitchLength => {
+    if (yVal < 1.5) return PitchLength.YORKER;
+    if (yVal < 4.2) return PitchLength.FULL;
+    if (yVal < 6.8) return PitchLength.GOOD;
+    if (yVal < 9.5) return PitchLength.SHORT;
+    if (yVal < 15.0) return PitchLength.BOUNCER;
+    return PitchLength.FULL_TOSS;
+  };
+
+  const getPitchLine = (xVal: number, batStance: Stance): PitchLine => {
+    if (batStance === 'RHB') {
+      if (xVal < -0.9) return PitchLine.WIDE_OFF;
+      if (xVal < -0.15) return PitchLine.OUTSIDE_OFF;
+      if (xVal <= 0.15) return PitchLine.STUMPS;
+      if (xVal <= 0.9) return PitchLine.DOWN_LEG;
+      return PitchLine.WIDE_LEG;
+    } else {
+      if (xVal < -0.9) return PitchLine.WIDE_LEG;
+      if (xVal < -0.15) return PitchLine.DOWN_LEG;
+      if (xVal <= 0.15) return PitchLine.STUMPS;
+      if (xVal <= 0.9) return PitchLine.OUTSIDE_OFF;
+      return PitchLine.WIDE_OFF;
+    }
+  };
+
+  // Grid generation for continuous heatmap telemetry (15 columns x 25 rows)
+  const gridCells = [];
+  const columnsCount = 15;
+  const rowsCount = 25;
+  const minX = -1.525; // Left pitch edge
+  const maxX = 1.525;  // Right pitch edge
+  const minY = 0.0;    // Batter crease stumps
+  const maxY = 15.0;   // High bouncer limit
+
+  const dx = (maxX - minX) / columnsCount;
+  const dy = (maxY - minY) / rowsCount;
+
+  for (let r = 0; r < rowsCount; r++) {
+    for (let c = 0; c < columnsCount; c++) {
+      const xStart = minX + c * dx;
+      const xEnd = xStart + dx;
+      const yStart = minY + r * dy;
+      const yEnd = yStart + dy;
+
+      const xMid = xStart + dx / 2;
+      const yMid = yStart + dy / 2;
+
+      gridCells.push({
+        xStart,
+        xEnd,
+        yStart,
+        yEnd,
+        xMid,
+        yMid,
+      });
+    }
+  }
+
   const spinDev = getSpinDeviation();
   const pitchX = mToPxX(coord.x);
   const pitchY = mToPxY(coord.y);
   
-  // End of trajectory visual (where ball reaches batsman crease, y = 1.22m)
   const isTooFull = coord.y <= 1.22;
   const postBounceX = isTooFull ? pitchX : mToPxX(coord.x + spinDev);
   const postBounceY = mToPxY(1.22);
 
   return (
-    <div className="bg-[#1e293b] border border-slate-700 rounded-xl p-4 flex flex-col items-center shadow-md">
-      <div className="flex justify-between items-center w-full mb-3">
+    <div className="bg-[#1e293b] border border-slate-700 rounded-xl p-4 flex flex-col items-center shadow-md w-full">
+      <div className="flex justify-between items-center w-full mb-2">
         <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-emerald-400 block animate-pulse"></span>
           22-Yard Pitch Radar telemetry
@@ -147,6 +212,40 @@ export const PitchMap: React.FC<PitchMapProps> = ({
         <span className="text-[10px] font-mono uppercase bg-slate-900 border border-slate-700 text-slate-400 px-2 py-0.5 rounded-sm">
           DRAG SECTOR SPOT
         </span>
+      </div>
+
+      {/* Interactive Telemetry Heatmap Selection Bar */}
+      <div className="flex flex-wrap items-center justify-between w-full gap-2 mb-3 bg-slate-900/60 border border-slate-800 px-3 py-1.5 rounded-sm text-[10.5px] font-mono">
+        <div className="flex items-center gap-1.5">
+          <span className="text-slate-400 font-bold uppercase tracking-wider text-[9px]">Strike Heatmap:</span>
+          <button
+            onClick={() => setShowHeatmap(!showHeatmap)}
+            className={`px-2 py-0.5 rounded-xs text-[9px] font-mono border cursor-pointer transition-colors ${
+              showHeatmap
+                ? 'bg-emerald-950 border-emerald-800 text-emerald-400 font-bold'
+                : 'bg-slate-950 border-slate-800 text-slate-500'
+            }`}
+          >
+            {showHeatmap ? 'ACTIVE' : 'MUTED'}
+          </button>
+        </div>
+        
+        {showHeatmap && (
+          <div className="flex items-center gap-1">
+            <span className="text-slate-500 text-[8px] uppercase">Active Stroke:</span>
+            <select
+              value={activeShotKey}
+              onChange={(e) => updateActiveShotKey(e.target.value)}
+              className="bg-slate-950 border border-slate-850 text-emerald-300 text-[9px] font-mono focus:outline-hidden cursor-pointer rounded-xs px-1 hover:border-slate-700 max-w-[130px] truncate"
+            >
+              {Object.entries(CRICKET_SHOTS).map(([key, item]) => (
+                <option key={key} value={key} className="bg-[#0f172a] text-slate-300">
+                  {item.name.replace(' / Flick', '').toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       <div className="relative select-none touch-none w-full flex justify-center">
@@ -244,6 +343,55 @@ export const PitchMap: React.FC<PitchMapProps> = ({
             />
           ))}
 
+          {/* -------------------- HEATMAP MATRIX OVERLAY -------------------- */}
+          {showHeatmap && gridCells.map((cell, idx) => {
+            const lCat = getPitchLength(cell.yMid);
+            const lLine = getPitchLine(cell.xMid, stance);
+            const isSpin = bowlerType === BowlingType.SPIN;
+            const recsForCell = RETRIEVE_RECOMMENDATIONS(cell.xMid, lCat, lLine, isSpin);
+
+            let fill = 'none';
+            let stroke = 'none';
+            let strokeWidth = '0';
+            
+            if (recsForCell.primary.includes(activeShotKey)) {
+              fill = 'rgba(16, 185, 129, 0.4)';  // Optimal zones: Emerald mapping
+              stroke = '#10b981';
+              strokeWidth = '0.2';
+            } else if (recsForCell.alternative.includes(activeShotKey)) {
+              fill = 'rgba(245, 158, 11, 0.28)';// Playable zones: Amber mapping
+              stroke = '#fbbf24';
+              strokeWidth = '0.2';
+            } else if (recsForCell.risky.includes(activeShotKey)) {
+              fill = 'rgba(239, 68, 68, 0.23)';  // Danger zone: Red boundary
+              stroke = '#ef4444';
+              strokeWidth = '0.25';
+            }
+
+            if (fill === 'none') return null;
+
+            const xPos = mToPxX(cell.xStart);
+            const widthVal = mToPxX(cell.xEnd) - xPos;
+            const yPos = mToPxY(cell.yEnd);
+            const heightVal = mToPxY(cell.yStart) - yPos;
+
+            return (
+              <rect
+                key={`heatmap-cell-${idx}`}
+                x={xPos}
+                y={yPos}
+                width={widthVal}
+                height={heightVal}
+                fill={fill}
+                stroke={stroke}
+                strokeWidth={strokeWidth}
+                pointerEvents="none"
+                opacity="0.75"
+              />
+            );
+          })}
+          {/* ------------------ END OF HEATMAP MATRIX SYSTEM ------------------ */}
+
           {/* Draw lines channels relative to batsman stance */}
           {/* Center Line Stumps channel */}
           <line
@@ -268,7 +416,6 @@ export const PitchMap: React.FC<PitchMapProps> = ({
           />
 
           {/* Outside Off Corridor Line (relative to stance) */}
-          {/* For RHB: left is Off, right is Leg. x is negative on left, positive on right */}
           <line
             x1={mToPxX(stance === 'RHB' ? -0.9 : 0.15)}
             y1={mToPxY(0)}
@@ -291,7 +438,6 @@ export const PitchMap: React.FC<PitchMapProps> = ({
           />
 
           {/* Stumps Mark at Batter End (y = 0m) */}
-          {/* 3 black circles representing stumps pins */}
           <circle cx={mToPxX(-0.114)} cy={mToPxY(0)} r="2.5" fill="#f8fafc" />
           <circle cx={mToPxX(0)} cy={mToPxY(0)} r="2.5" fill="#f8fafc" />
           <circle cx={mToPxX(0.114)} cy={mToPxY(0)} r="2.5" fill="#f8fafc" />
@@ -302,20 +448,18 @@ export const PitchMap: React.FC<PitchMapProps> = ({
           <circle cx={mToPxX(0.114)} cy={mToPxY(20.12)} r="2" fill="#cbd5e1" />
 
           {/* Stance Indicator (Simulated Batsman stance position) */}
-          {/* If RHB, stands to the right side of stumps (x > 0) */}
-          {/* If LHB, stands to the left side of stumps (x < 0) */}
           <g transform={`translate(${mToPxX(stance === 'RHB' ? 0.35 : -0.35)}, ${mToPxY(1.22)})`}>
             {/* Base shadow */}
             <ellipse cx="0" cy="5" rx="10" ry="4" fill="rgba(15, 23, 42, 0.4)" />
             {/* Feet */}
             <circle cx="-5" cy="0" r="3.5" fill="#e2e8f0" />
             <circle cx="5" cy="0" r="3.5" fill="#e2e8f0" />
-            {/* Body alignment representation indicator */}
+            {/* Body alignment */}
             <path
               d={stance === 'RHB' ? "M -3,0 L -5,-15 L 5,-12 Z" : "M 3,0 L 5,-15 L -5,-12 Z"}
               fill="#94a3b8"
             />
-            {/* Bat shadow representation */}
+            {/* Bat representation */}
             <line
               x1={stance === 'RHB' ? -6 : 6}
               y1="-2"
@@ -385,7 +529,7 @@ export const PitchMap: React.FC<PitchMapProps> = ({
 
           {/* Display coordinates on-pitch as overlay HUD */}
           <g transform={`translate(${pitchX > 160 ? pitchX - 82 : pitchX + 12}, ${pitchY > 270 ? pitchY - 20 : pitchY + 20})`}>
-            <rect x="0" y="0" width="70" height="24" rx="2" fill="rgba(15, 23, 42, 0.9)" border="1px solid #334155" />
+            <rect x="0" y="0" width="70" height="24" rx="2" fill="rgba(15, 23, 42, 0.9)" />
             <text x="6" y="10" fontSize="7" fill="#34d399" fontWeight="bold">
               L: {coord.y.toFixed(1)}m
             </text>
@@ -409,7 +553,7 @@ export const PitchMap: React.FC<PitchMapProps> = ({
             y="528"
             fontSize="9"
             fontWeight="black"
-            className="fill-slate-350 font-mono"
+            className="fill-slate-400 font-mono"
             textAnchor="start"
           >
             {stance === 'RHB' ? 'OFF SIDE ⟪' : 'LEG SIDE ⟪'}
@@ -419,7 +563,7 @@ export const PitchMap: React.FC<PitchMapProps> = ({
             y="528"
             fontSize="9"
             fontWeight="black"
-            className="fill-slate-350 font-mono"
+            className="fill-slate-400 font-mono"
             textAnchor="end"
           >
             {stance === 'RHB' ? '⟫ LEG SIDE' : '⟫ OFF SIDE'}
@@ -445,6 +589,43 @@ export const PitchMap: React.FC<PitchMapProps> = ({
           </div>
         </div>
       </div>
+
+      {/* -------------------- HEATMAP EXPLANATORY COLOR LEGEND -------------------- */}
+      {showHeatmap && (
+        <div className="mt-3 w-full border-t border-slate-800/80 pt-3 flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[9px] font-mono font-bold text-slate-400 uppercase tracking-widest">
+              HEATMAP INTENSITY KEY
+            </span>
+            <span className="text-[9px] font-mono text-emerald-400 font-bold uppercase">
+              {CRICKET_SHOTS[activeShotKey]?.name.replace('/ Flick', '') || 'STOKE'} SWEETSPOTS
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-[9.5px] font-mono text-slate-300">
+            <div className="flex items-center gap-1.5 bg-emerald-950/20 border border-emerald-900/60 p-1.5 rounded-sm">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#10b981]/40 border border-[#10b981] shrink-0"></span>
+              <div>
+                <div className="font-bold text-emerald-400 leading-none">OPTIMAL (80%+)</div>
+                <p className="text-[7.5px] text-slate-450 mt-1 leading-tight">High boundary rate</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 bg-amber-950/20 border border-amber-900/60 p-1.5 rounded-sm">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#fbbf24]/30 border border-[#fbbf24] shrink-0"></span>
+              <div>
+                <div className="font-bold text-amber-400 leading-none">PLAYABLE (40%+)</div>
+                <p className="text-[7.5px] text-slate-450 mt-1 leading-tight">Demands precision</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 bg-red-950/20 border border-red-900/60 p-1.5 rounded-sm">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#ef4444]/25 border border-[#ef4444] shrink-0"></span>
+              <div>
+                <div className="font-bold text-red-450 leading-none">HAZARDOUS (&lt;20%)</div>
+                <p className="text-[7.5px] text-slate-450 mt-1 leading-tight">High wicket/edge risk</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

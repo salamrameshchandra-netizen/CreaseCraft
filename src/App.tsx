@@ -128,10 +128,12 @@ export default function App() {
             stance={stance}
             bowlerType={bowlerType}
             spinType={spinType}
+            selectedShotKey={selectedShotKey}
+            setSelectedShotKey={setSelectedShotKey}
           />
 
           {/* B. Profile Elevation View */}
-          <TrajectoryView coord={coord} bowlerType={bowlerType} />
+          <TrajectoryView coord={coord} bowlerType={bowlerType} stance={stance} spinType={spinType} />
 
           {/* C. Preset quick-shortcuts */}
           <div className="bg-[#1e293b] border border-slate-700 rounded-xl p-4 shadow-md">
